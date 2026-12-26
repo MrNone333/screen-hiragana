@@ -1,0 +1,387 @@
+name: APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.9'}
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/my/kana
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'my.kana'
+            compileSdk 34
+            defaultConfig { applicationId 'my.kana'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <application android:theme="@android:style/Theme.Material.NoActionBar" android:icon="@mipmap/icon" android:label="Screen Hiragana">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".QuizService" android:foregroundServiceType="specialUse">
+                <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="study quiz overlay"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/my/kana/Ui.java <<'EOF'
+          package my.kana;
+          import android.content.Context;
+          import android.graphics.drawable.GradientDrawable;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.widget.*;
+
+          class Ui {
+            static final int RED = 0xFFFF5A52, BLUE = 0xFF6C8CFF, PINK = 0xFFFF8FC0, GREEN = 0xFF3DDC97;
+            static final String[] ROWS = {"あa いi うu えe おo", "かka きki くku けke こko", "さsa しshi すsu せse そso",
+                "たta ちchi つtsu てte とto", "なna にni ぬnu ねne のno", "はha ひhi ふfu へhe ほho",
+                "まma みmi むmu めme もmo", "やya ゆyu よyo", "らra りri るru れre ろro", "わwa をwo んn"};
+            static int dp(Context c, int v) { return (int) (v * c.getResources().getDisplayMetrics().density); }
+            static GradientDrawable background() {
+              return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF24325C, 0xFF0B1024});
+            }
+            static void glass(View v, int color, boolean on) {
+              GradientDrawable d = new GradientDrawable();
+              d.setColor((color & 0x00FFFFFF) | (on ? 0x99000000 : 0x22000000));
+              d.setCornerRadius(dp(v.getContext(), 20));
+              d.setStroke(dp(v.getContext(), 2), color);
+              v.setBackground(d);
+            }
+            static Button button(LinearLayout box, String text, int color, float weight) {
+              Button b = new Button(box.getContext());
+              b.setText(text);
+              b.setTextSize(17);
+              b.setAllCaps(false);
+              b.setTextColor(-1);
+              b.setStateListAnimator(null);
+              b.setMinWidth(0);
+              b.setMinimumWidth(0);
+              b.setPadding(0, 0, 0, 0);
+              glass(b, color, false);
+              b.setOnTouchListener((v, e) -> {
+                float s = e.getAction() == MotionEvent.ACTION_DOWN || e.getAction() == MotionEvent.ACTION_MOVE ? 0.94f : 1f;
+                v.animate().scaleX(s).scaleY(s).setDuration(120);
+                return false;
+              });
+              LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(weight > 0 ? 0 : -1, dp(box.getContext(), 54), weight);
+              int m = dp(box.getContext(), 4);
+              p.setMargins(m, m, m, m);
+              box.addView(b, p);
+              return b;
+            }
+            static LinearLayout line(LinearLayout box) {
+              LinearLayout l = new LinearLayout(box.getContext());
+              box.addView(l, new LinearLayout.LayoutParams(-1, -2));
+              return l;
+            }
+            static TextView text(LinearLayout box, String s, int size) {
+              TextView t = new TextView(box.getContext());
+              t.setText(s);
+              t.setTextSize(size);
+              t.setTextColor(-1);
+              t.setGravity(android.view.Gravity.CENTER);
+              t.setPadding(0, dp(box.getContext(), 12), 0, dp(box.getContext(), 6));
+              box.addView(t, new LinearLayout.LayoutParams(-1, -2));
+              return t;
+            }
+            static void sun(LinearLayout box, String s, int size) {
+              TextView t = new TextView(box.getContext());
+              t.setText(s);
+              t.setTextSize(size / 2);
+              t.setTextColor(-1);
+              t.setGravity(android.view.Gravity.CENTER);
+              GradientDrawable d = new GradientDrawable();
+              d.setShape(GradientDrawable.OVAL);
+              d.setColor(0xFFD13B32);
+              t.setBackground(d);
+              box.addView(t, new LinearLayout.LayoutParams(dp(box.getContext(), size), dp(box.getContext(), size)));
+            }
+          }
+          EOF
+          cat > app/src/main/java/my/kana/MainActivity.java <<'EOF'
+          package my.kana;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+            SharedPreferences p;
+            TextView score;
+
+            protected void onResume() {
+              super.onResume();
+              String day = java.time.LocalDate.now().toString();
+              score.setText("Сегодня верно: " + p.getInt("r" + day, 0) + " из " + p.getInt("a" + day, 0)
+                  + "\nЗа всё время: " + p.getInt("r", 0) + " из " + p.getInt("a", 0));
+            }
+
+            void choice(LinearLayout box, String key, String[] names, int color) {
+              LinearLayout l = Ui.line(box);
+              Button[] all = new Button[names.length];
+              for (int i = 0; i < names.length; i++) {
+                final int n = i;
+                all[i] = Ui.button(l, names[i], color, 1);
+                all[i].setOnClickListener(v -> {
+                  p.edit().putInt(key, n).apply();
+                  for (int j = 0; j < all.length; j++) Ui.glass(all[j], color, j == n);
+                });
+              }
+              Ui.glass(all[p.getInt(key, 0)], color, true);
+            }
+
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              p = getSharedPreferences("s", 0);
+              LinearLayout box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              box.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+              int pad = Ui.dp(this, 16);
+              box.setPadding(pad, pad, pad, pad);
+              Ui.sun(box, "あ", 120);
+              score = Ui.text(box, "", 17);
+              Ui.text(box, "Интервал, минуты", 15);
+              choice(box, "iv", new String[]{"1–5", "5–15", "10–30"}, Ui.BLUE);
+              Ui.text(box, "Азбука", 15);
+              choice(box, "mode", new String[]{"Хирагана", "Катакана", "Обе"}, Ui.PINK);
+              Ui.text(box, "Ряды", 15);
+              LinearLayout l = null;
+              for (int i = 0; i < Ui.ROWS.length; i++) {
+                if (i % 5 == 0) l = Ui.line(box);
+                final int bit = 1 << i;
+                Button c = Ui.button(l, Ui.ROWS[i].substring(0, 1), Ui.GREEN, 1);
+                Ui.glass(c, Ui.GREEN, (p.getInt("rows", 1023) & bit) != 0);
+                c.setOnClickListener(v -> {
+                  int rows = p.getInt("rows", 1023) ^ bit;
+                  if (rows == 0) return;
+                  p.edit().putInt("rows", rows).apply();
+                  Ui.glass(c, Ui.GREEN, (rows & bit) != 0);
+                });
+              }
+              Button quiet = Ui.button(box, "", Ui.BLUE, 0);
+              Runnable show = () -> {
+                boolean on = p.getBoolean("quiet", false);
+                quiet.setText("Тихие часы 23:00–08:00: " + (on ? "вкл" : "выкл"));
+                Ui.glass(quiet, Ui.BLUE, on);
+              };
+              show.run();
+              quiet.setOnClickListener(v -> {
+                p.edit().putBoolean("quiet", !p.getBoolean("quiet", false)).apply();
+                show.run();
+              });
+              Button start = Ui.button(box, "Старт", Ui.RED, 0), stop = Ui.button(box, "Стоп", Ui.PINK, 0);
+              Ui.glass(start, Ui.RED, true);
+              ScrollView scroll = new ScrollView(this);
+              scroll.setBackground(Ui.background());
+              scroll.addView(box);
+              setContentView(scroll);
+              box.setAlpha(0);
+              box.animate().alpha(1).setDuration(500);
+              if (Build.VERSION.SDK_INT >= 33)
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+              start.setOnClickListener(v -> {
+                if (!Settings.canDrawOverlays(this)) {
+                  startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                      Uri.parse("package:" + getPackageName())));
+                  return;
+                }
+                startForegroundService(new Intent(this, QuizService.class));
+                Toast.makeText(this, "Запущено", Toast.LENGTH_SHORT).show();
+              });
+              stop.setOnClickListener(v -> {
+                stopService(new Intent(this, QuizService.class));
+                Toast.makeText(this, "Остановлено", Toast.LENGTH_SHORT).show();
+              });
+            }
+          }
+          EOF
+          cat > app/src/main/java/my/kana/QuizService.java <<'EOF'
+          package my.kana;
+          import android.app.*;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.media.*;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+
+          public class QuizService extends Service {
+            static final String[] K = "あa いi うu えe おo かka きki くku けke こko さsa しshi すsu せse そso たta ちchi つtsu てte とto なna にni ぬnu ねne のno はha ひhi ふfu へhe ほho まma みmi むmu めme もmo やya ゆyu よyo らra りri るru れre ろro わwa をwo んn".split(" ");
+            final Handler h = new Handler(Looper.getMainLooper());
+            final Random r = new Random();
+            View view;
+
+            public IBinder onBind(Intent i) { return null; }
+
+            public int onStartCommand(Intent i, int flags, int id) {
+              NotificationManager nm = getSystemService(NotificationManager.class);
+              nm.createNotificationChannel(new NotificationChannel("q", "Квиз", NotificationManager.IMPORTANCE_LOW));
+              startForeground(1, new Notification.Builder(this, "q")
+                  .setSmallIcon(android.R.drawable.ic_menu_edit)
+                  .setContentTitle("Screen Hiragana запущено").build());
+              h.removeCallbacksAndMessages(null);
+              close();
+              plan();
+              return START_STICKY;
+            }
+
+            void plan() {
+              int iv = getSharedPreferences("s", 0).getInt("iv", 0);
+              int min = new int[]{1, 5, 10}[iv] * 60000, max = new int[]{5, 15, 30}[iv] * 60000;
+              h.postDelayed(this::ask, min + r.nextInt(max - min));
+            }
+
+            void close() {
+              View v = view;
+              view = null;
+              if (v != null) v.animate().alpha(0).setDuration(250)
+                  .withEndAction(() -> getSystemService(WindowManager.class).removeView(v));
+            }
+
+            void ask() {
+              if (!getSystemService(PowerManager.class).isInteractive()
+                  || getSystemService(KeyguardManager.class).isKeyguardLocked()) { plan(); return; }
+              android.content.SharedPreferences p = getSharedPreferences("s", 0);
+              int hour = java.time.LocalTime.now().getHour();
+              if (p.getBoolean("quiet", false) && (hour >= 23 || hour < 8)) { plan(); return; }
+              List<String> pool = new ArrayList<>();
+              for (int i = 0; i < Ui.ROWS.length; i++)
+                if ((p.getInt("rows", 1023) & (1 << i)) != 0)
+                  for (String k : Ui.ROWS[i].split(" "))
+                    for (int c = 0; c <= 3 * p.getInt("w" + k, 0); c++) pool.add(k);
+              String cur = pool.get(r.nextInt(pool.size()));
+              String good = cur.substring(1);
+              int mode = p.getInt("mode", 0);
+              boolean kata = mode == 1 || (mode == 2 && r.nextBoolean());
+              String sign = String.valueOf((char) (cur.charAt(0) + (kata ? 0x60 : 0)));
+              List<String> opts = new ArrayList<>();
+              opts.add(good);
+              while (opts.size() < 4) {
+                String o = K[r.nextInt(K.length)].substring(1);
+                if (!opts.contains(o)) opts.add(o);
+              }
+              Collections.shuffle(opts);
+
+              LinearLayout box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              box.setBackground(Ui.background());
+              box.setPadding(32, 32, 32, 32);
+              box.setGravity(Gravity.CENTER);
+              Ui.sun(box, sign, 180);
+              View bar = new View(this);
+              bar.setBackgroundColor(Ui.RED);
+              LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, Ui.dp(this, 6));
+              bp.setMargins(0, 48, 0, 16);
+              box.addView(bar, bp);
+              TextView time = new TextView(this);
+              time.setTextColor(Color.WHITE);
+              time.setTextSize(20);
+              time.setGravity(Gravity.CENTER);
+              box.addView(time);
+
+              CountDownTimer timer = new CountDownTimer(5000, 1000) {
+                public void onTick(long ms) { time.setText((ms + 999) / 1000 + " сек"); }
+                public void onFinish() { save(cur, false); done(time, "Время вышло: " + good); }
+              };
+              for (String o : opts) {
+                Button btn = Ui.button(box, o, Ui.BLUE, 0);
+                btn.setOnClickListener(v -> {
+                  if (!box.isEnabled()) return;
+                  box.setEnabled(false);
+                  timer.cancel();
+                  save(cur, o.equals(good));
+                  Ui.glass(btn, o.equals(good) ? Ui.GREEN : Ui.RED, true);
+                  bar.animate().cancel();
+                  done(time, o.equals(good) ? "Верно!" : "Нет, это " + good);
+                });
+                              }
+              view = box;
+              getSystemService(WindowManager.class).addView(box, new WindowManager.LayoutParams(
+                  -1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.OPAQUE));
+              box.setTag(timer);
+              timer.start();
+              box.setAlpha(0);
+              box.animate().alpha(1).setDuration(300);
+              bar.animate().scaleX(0).setDuration(5000).setInterpolator(new android.view.animation.LinearInterpolator());
+              try {
+                ToneGenerator tone = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 40);
+                tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 250);
+                h.postDelayed(tone::release, 600);
+              } catch (RuntimeException e) { }
+            }
+
+            void save(String k, boolean ok) {
+              android.content.SharedPreferences p = getSharedPreferences("s", 0);
+              String day = java.time.LocalDate.now().toString();
+              int w = p.getInt("w" + k, 0), plus = ok ? 1 : 0;
+              p.edit().putInt("w" + k, ok ? Math.max(0, w - 1) : Math.min(3, w + 1))
+                  .putInt("a", p.getInt("a", 0) + 1).putInt("r", p.getInt("r", 0) + plus)
+                  .putInt("a" + day, p.getInt("a" + day, 0) + 1)
+                  .putInt("r" + day, p.getInt("r" + day, 0) + plus).apply();
+            }
+
+            void done(TextView t, String text) {
+              t.setText(text);
+              ((View) t.getParent()).setEnabled(false);
+              h.postDelayed(() -> { close(); plan(); }, 1500);
+            }
+
+            public void onDestroy() {
+              h.removeCallbacksAndMessages(null);
+              if (view != null) ((CountDownTimer) view.getTag()).cancel();
+              close();
+            }
+          }
+          EOF
+      - name: Icon
+        run: |
+          mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26 app/src/main/res/values
+          cat > app/src/main/res/drawable/fg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#D13B32" android:pathData="M54,24a30,30 0,1 0,0.1 0z"/>
+            <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M38,42 Q54,43 68,38"/>
+            <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M50,30 Q48,56 54,78"/>
+            <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M64,49 Q58,70 42,75 C32,76 33,62 46,57 C62,50 76,56 74,66 C73,74 67,78 60,79"/>
+          </vector>
+          EOF
+          cat > app/src/main/res/values/colors.xml <<'EOF'
+          <resources><color name="bg">#1B2849</color></resources>
+          EOF
+          cat > app/src/main/res/mipmap-anydpi-v26/icon.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@color/bg"/>
+            <foreground android:drawable="@drawable/fg"/>
+          </adaptive-icon>
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hiragana-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
