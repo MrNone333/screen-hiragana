@@ -31,6 +31,13 @@ jobs:
             <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+            <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"/>
+            <queries>
+              <intent>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+              </intent>
+            </queries>
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <application android:theme="@android:style/Theme.Material.NoActionBar" android:icon="@mipmap/icon" android:label="Screen Hiragana">
               <activity android:name=".MainActivity" android:exported="true">
@@ -205,7 +212,8 @@ jobs:
               page.animate().alpha(1).setDuration(350);
               if (s == 0) home();
               else if (s == 1) letters();
-              else time();
+              else if (s == 2) time();
+              else apps();
             }
 
             void home() {
@@ -219,6 +227,7 @@ jobs:
                 show(0);
               }).show());
               Ui.button(box, Ui.t("Выбор параметров:   изменить", "Characters:   edit"), Ui.BLUE, 0).setOnClickListener(v -> show(1));
+              Ui.button(box, Ui.t("Приложения-исключения", "Excluded apps"), Ui.BLUE, 0).setOnClickListener(v -> show(3));
               Ui.button(box, Ui.t("Выбор времени:   изменить", "Timing:   edit"), Ui.BLUE, 0).setOnClickListener(v -> show(2));
             Ui.button(box, Ui.t("Язык: Русский", "Language: English"), Ui.BLUE, 0).setOnClickListener(v -> {
                   p.edit().putBoolean("en", !Ui.en).apply();
@@ -241,6 +250,27 @@ jobs:
                   go.setText(QuizService.running ? Ui.t("Стоп", "Stop") : Ui.t("Старт", "Start"));
                 });
               }
+
+            void apps() {
+              Ui.button(box, Ui.t("← Назад", "← Back"), Ui.BLUE, 0).setOnClickListener(v -> show(0));
+              Ui.text(box, Ui.t("Отметьте приложения, где не мешать", "Pick apps where quizzes should wait"), 17);
+              Ui.button(box, Ui.t("Дать доступ к статистике", "Grant usage access"), Ui.BLUE, 0).setOnClickListener(
+                  v -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+              android.content.pm.PackageManager pm = getPackageManager();
+              java.util.List<android.content.pm.ResolveInfo> list = pm.queryIntentActivities(
+                  new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
+              list.sort((x, y) -> x.loadLabel(pm).toString().compareToIgnoreCase(y.loadLabel(pm).toString()));
+              for (android.content.pm.ResolveInfo info : list) {
+                final String key = "x_" + info.activityInfo.packageName;
+                Button c = Ui.button(box, info.loadLabel(pm).toString(), Ui.BLUE, 0);
+                Ui.glass(c, Ui.BLUE, p.getBoolean(key, false));
+                c.setOnClickListener(v -> {
+                  boolean on = !p.getBoolean(key, false);
+                  p.edit().putBoolean(key, on).apply();
+                  Ui.glass(c, Ui.BLUE, on);
+                });
+              }
+            }
 
             void letters() {
               Ui.button(box, Ui.t("← Назад", "← Back"), Ui.BLUE, 0).setOnClickListener(v -> show(0));
@@ -351,6 +381,17 @@ jobs:
               h.postDelayed(this::ask, Math.min(a, b) * 60000 + r.nextInt(Math.abs(a - b) * 60000 + 1));
             }
 
+            boolean excluded() {
+              long now = System.currentTimeMillis();
+              android.app.usage.UsageEvents ev = getSystemService(android.app.usage.UsageStatsManager.class)
+                  .queryEvents(now - 12 * 3600000L, now);
+              android.app.usage.UsageEvents.Event e = new android.app.usage.UsageEvents.Event();
+              String top = "";
+              while (ev.getNextEvent(e))
+                if (e.getEventType() == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND) top = e.getPackageName();
+              return getSharedPreferences("s", 0).getBoolean("x_" + top, false);
+            }
+
             void close() {
               View v = view;
               view = null;
@@ -361,6 +402,7 @@ jobs:
             void ask() {
               if (!getSystemService(PowerManager.class).isInteractive()
                   || getSystemService(KeyguardManager.class).isKeyguardLocked()) { plan(); return; }
+              if (excluded()) { h.postDelayed(this::ask, 30000); return; }
               android.content.SharedPreferences p = getSharedPreferences("s", 0);
               java.time.LocalTime now = java.time.LocalTime.now();
               int m = now.getHour() * 60 + now.getMinute(), from = p.getInt("qs", 46) * 30, to = p.getInt("qe", 16) * 30;
@@ -406,8 +448,8 @@ jobs:
               time.setGravity(Gravity.CENTER);
               box.addView(time);
 
-              CountDownTimer timer = new CountDownTimer(getSharedPreferences("s", 0).getInt("ans", 5) * 1000, 1000) {
-                public void onTick(long ms) { time.setText((ms + 999) / 1000 + Ui.t(" сек", " sec")); }
+              CountDownTimer timer = new CountDownTimer(getSharedPreferences("s", 0).getInt("ans", 5) * 1000, 30) {
+                public void onTick(long ms) { bar.setScaleX(ms / (getSharedPreferences("s", 0).getInt("ans", 5) * 1000f)); time.setText((ms + 999) / 1000 + Ui.t(" сек", " sec")); }
                 public void onFinish() { save(cur, false); done(time, Ui.t("Время вышло: ", "Time's up: ") + good); }
               };
               for (String o : opts) {
@@ -418,10 +460,17 @@ jobs:
                   timer.cancel();
                   save(cur, o.equals(good));
                   Ui.glass(btn, o.equals(good) ? Ui.GREEN : Ui.RED, true);
-                  bar.animate().cancel();
+                  
                   done(time, o.equals(good) ? Ui.t("Верно!", "Correct!") : Ui.t("Нет, это ", "No, it's ") + good);
                 });
                               }
+              Ui.button(box, Ui.t("Пропустить", "Skip"), Ui.BLUE, 0).setOnClickListener(v -> {
+                if (!box.isEnabled()) return;
+                box.setEnabled(false);
+                timer.cancel();
+                close();
+                plan();
+              });
               view = box;
               getSystemService(WindowManager.class).addView(box, new WindowManager.LayoutParams(
                   -1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -430,7 +479,6 @@ jobs:
               timer.start();
               box.setAlpha(0);
               box.animate().alpha(1).setDuration(300);
-              bar.animate().scaleX(0).setDuration(getSharedPreferences("s", 0).getInt("ans", 5) * 1000).setInterpolator(new android.view.animation.LinearInterpolator());
               try {
                 ToneGenerator tone = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 40);
                 tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 250);
